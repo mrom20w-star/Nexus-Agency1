@@ -309,21 +309,51 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  // Boot sequence: try Firebase (moorrcv) first, fall back cleanly to /api/*
+  // Boot sequence: try Firebase (moorrcv) directly first, fall back cleanly to /api/*
   const runBoot = useCallback(async () => {
     setBootError(null);
     setBootPhase('preparing');
     try {
+      const storedUid = loadStoredToken(FS_UID_KEY);
+      if (storedUid) {
+        try {
+          const [cfg, sliceRes] = await Promise.all([
+            fetchPublicConfigFromFirestore().catch(() => null),
+            fetchAgentSliceFromFirestore(storedUid),
+          ]);
+          updateBackendMode('firebase');
+          if (cfg) {
+            setAgentState((prev) => ({ ...prev, config: cfg }));
+          }
+          setBootPhase('accounts');
+          if (sliceRes.ok && sliceRes.slice) {
+            fsUserIdRef.current = storedUid;
+            setFsUserIdState(storedUid);
+            setAgentState(sliceRes.slice);
+            setAgentAuthed(true);
+            setBootPhase('ready');
+            return;
+          }
+          if (sliceRes.inactive) {
+            setFsUserId(null);
+            setAgentAuthed(false);
+            setBootPhase('ready');
+            return;
+          }
+        } catch {
+          // Fall through to probe / fallback only if direct SDK call failed
+        }
+      }
+
       const fsProbe = await probeFirestoreServer();
       if (fsProbe.ok) {
         updateBackendMode('firebase');
-        const cfg = await fetchPublicConfigFromFirestore();
+        const cfg = await fetchPublicConfigFromFirestore().catch(() => null);
         if (cfg) {
           setAgentState((prev) => ({ ...prev, config: cfg }));
         }
 
         setBootPhase('accounts');
-        const storedUid = loadStoredToken(FS_UID_KEY);
         if (storedUid) {
           const sliceRes = await fetchAgentSliceFromFirestore(storedUid);
           if (sliceRes.ok && sliceRes.slice) {
@@ -342,7 +372,7 @@ export default function App() {
         return;
       }
 
-      // Fallback: same-origin Node / Vercel /api/*
+      // Fallback: same-origin Node / Vercel /api/* (only when Firestore service is disabled/unreachable)
       updateBackendMode('api');
       const pubRes = await apiFetch<{ config?: PlatformConfig }>('/api/public/config');
       if (pubRes.ok && pubRes.data.config) {
@@ -683,23 +713,24 @@ export default function App() {
             }))
           }
           onLogin={async (email, password) => {
-            const probe = await probeFirestoreServer();
-            if (probe.ok) {
+            const fsRes = await loginWithFirestore(email, password);
+            if (fsRes.ok && fsRes.userId && fsRes.slice) {
               updateBackendMode('firebase');
-              const fsRes = await loginWithFirestore(email, password);
-              if (fsRes.ok && fsRes.userId && fsRes.slice) {
-                setFsUserId(fsRes.userId);
-                setAgentState(fsRes.slice);
-                setAgentAuthed(true);
-                if (!isAgentRoute(pathname)) {
-                  navigateAgentRoute(fsRes.slice.settings?.defaultLanding || '/profile');
-                }
-                return { ok: true };
+              setFsUserId(fsRes.userId);
+              setAgentState(fsRes.slice);
+              setAgentAuthed(true);
+              if (!isAgentRoute(pathname)) {
+                navigateAgentRoute(fsRes.slice.settings?.defaultLanding || '/profile');
               }
+              return { ok: true };
+            }
+
+            if (fsRes.status === 401 || fsRes.status === 403) {
+              updateBackendMode('firebase');
               return { ok: false, error: fsRes.error };
             }
 
-            updateBackendMode('api');
+            // Fallback to /api/auth/login only when Firestore service itself is unavailable (503)
             const res = await apiFetch<{ token?: string; slice?: PlatformState }>(
               '/api/auth/login',
               {
@@ -708,6 +739,7 @@ export default function App() {
               }
             );
             if (res.ok && res.data.slice) {
+              updateBackendMode('api');
               setAgentToken(res.data.token ?? null);
               setAgentState(res.data.slice);
               setAgentAuthed(true);
@@ -716,7 +748,7 @@ export default function App() {
               }
               return { ok: true };
             }
-            return { ok: false, error: res.data.error };
+            return { ok: false, error: res.data.error || fsRes.error };
           }}
         />
         <ToastContainer

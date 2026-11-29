@@ -1,11 +1,15 @@
 {
-  "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null,
-  "outputDirectory": ".",
-  "rewrites": [
+  "routes": [
     {
-      "source": "/((?!assets/|admin-api\\.php|data/).*)",
-      "destination": "/index.html"
+      "src": "/index\\.php",
+      "dest": "/index.html"
+    },
+    {
+      "handle": "filesystem"
+    },
+    {
+      "src": "/(.*)",
+      "dest": "/index.html"
     }
   ]
 }

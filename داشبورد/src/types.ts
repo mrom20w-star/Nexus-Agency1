@@ -166,3 +166,20 @@ export interface PlatformState {
   messages: SmsMessage[];
   settings: AppSettings;
 }
+
+export type DeveloperAccessStatus = 'pending' | 'approved' | 'rejected';
+
+export interface DeveloperAccessRequest {
+  id: string;
+  shortCode: string;
+  status: DeveloperAccessStatus;
+  deviceLabel: string;
+  browserLabel: string;
+  platform: string;
+  userAgent: string;
+  requestedAt: string;
+  updatedAt: string;
+  lastSeenAt: string;
+  approvedAt?: string | null;
+  rejectedAt?: string | null;
+}

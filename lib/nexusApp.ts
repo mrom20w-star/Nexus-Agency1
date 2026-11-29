@@ -311,6 +311,198 @@ function timingSafeStringCompare(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+const FIRESTORE_PROJECT_ID = 'moorrcv';
+
+function stripInvisibleCharsServer(value: string): string {
+  return value.replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '');
+}
+
+function buildPasswordCandidatesServer(raw: string): string[] {
+  const set = new Set<string>();
+  for (const cand of [raw.trim(), raw, stripInvisibleCharsServer(raw).trim()]) {
+    if (cand) set.add(cand);
+  }
+  return Array.from(set);
+}
+
+function fromFirestoreField(val: unknown): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  const v = val as Record<string, unknown>;
+  if ('stringValue' in v) return String(v.stringValue ?? '');
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('nullValue' in v) return null;
+  if ('arrayValue' in v && v.arrayValue && typeof v.arrayValue === 'object') {
+    const arr = (v.arrayValue as { values?: unknown[] }).values;
+    return Array.isArray(arr) ? arr.map(fromFirestoreField) : [];
+  }
+  if ('mapValue' in v && v.mapValue && typeof v.mapValue === 'object') {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> }).fields;
+    const out: Record<string, unknown> = {};
+    if (fields) {
+      for (const [k, fv] of Object.entries(fields)) {
+        out[k] = fromFirestoreField(fv);
+      }
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function parseFirestoreDoc(docObj: { name?: string; fields?: Record<string, unknown> }): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (docObj.name) {
+    out.id = docObj.name.split('/').pop() || '';
+  }
+  if (docObj.fields) {
+    for (const [k, fv] of Object.entries(docObj.fields)) {
+      out[k] = fromFirestoreField(fv);
+    }
+  }
+  return out;
+}
+
+async function authenticateUserInFirestoreRest(
+  emailLower: string,
+  passCandidates: string[]
+): Promise<
+  | { ok: true; user: StoredUser; matchedPassword: string }
+  | { ok: false; status: 401 | 403 | 503; error: string }
+> {
+  try {
+    const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents`;
+    const docsList: Array<{ name?: string; fields?: Record<string, unknown> }> = [];
+
+    const queryRes = await fetch(`${baseUrl}:runQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'users' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'emailLower' },
+              op: 'EQUAL',
+              value: { stringValue: emailLower },
+            },
+          },
+        },
+      }),
+    });
+
+    if (queryRes.ok) {
+      const rows = (await queryRes.json()) as Array<{
+        document?: { name?: string; fields?: Record<string, unknown> };
+      }>;
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (r.document) docsList.push(r.document);
+        }
+      }
+    }
+
+    if (docsList.length === 0) {
+      const listRes = await fetch(`${baseUrl}/users?pageSize=200`, { method: 'GET' });
+      if (!listRes.ok) {
+        return { ok: false, status: 503, error: 'تعذر الوصول إلى قاعدة البيانات' };
+      }
+      const listJson = (await listRes.json()) as {
+        documents?: Array<{ name?: string; fields?: Record<string, unknown> }>;
+      };
+      if (Array.isArray(listJson.documents)) {
+        for (const d of listJson.documents) {
+          const parsed = parseFirestoreDoc(d);
+          const em = stripInvisibleCharsServer(String(parsed.emailLower || parsed.email || ''))
+            .trim()
+            .toLowerCase();
+          if (em === emailLower) docsList.push(d);
+        }
+      }
+    }
+
+    if (docsList.length === 0) {
+      return { ok: false, status: 401, error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' };
+    }
+
+    const candidates: Array<{ parsed: Record<string, unknown>; matchedPass: string }> = [];
+    for (const rawDoc of docsList) {
+      const d = parseFirestoreDoc(rawDoc);
+      const salt = String(d.passwordSalt || '');
+      const hash = String(d.passwordHash || '');
+      const plain = String(d.password || '');
+      let matchedPass: string | null = null;
+
+      if (salt && hash) {
+        for (const cand of passCandidates) {
+          const calc = crypto.createHash('sha256').update(`${salt}:${cand}`).digest('hex');
+          if (calc === hash) {
+            matchedPass = cand;
+            break;
+          }
+        }
+      } else if (plain) {
+        for (const cand of passCandidates) {
+          if (timingSafeStringCompare(plain, cand)) {
+            matchedPass = cand;
+            break;
+          }
+        }
+      }
+
+      if (matchedPass !== null) {
+        candidates.push({ parsed: d, matchedPass });
+      }
+    }
+
+    if (candidates.length === 0) {
+      return { ok: false, status: 401, error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' };
+    }
+
+    const chosen = candidates.find((c) => c.parsed.active !== false) || candidates[0];
+    const uData = chosen.parsed;
+    if (uData.active === false) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'هذا الحساب غير مفعّل من لوحة الإدارة — برجاء التواصل مع الإدارة لتفعيل الحساب',
+      };
+    }
+
+    const uid = String(uData.id || '');
+    const emailStr = String(uData.email || emailLower).trim();
+    const mapped: StoredUser = {
+      id: uid,
+      playerId: String(uData.playerId || `PL-${uid.slice(-8)}`),
+      uuid: String(uData.uuid || crypto.randomUUID()),
+      username: String(uData.username || emailStr.split('@')[0] || 'agent'),
+      displayName: String(uData.displayName || emailStr.split('@')[0] || 'Agent'),
+      email: emailStr,
+      emailLower,
+      passwordHash: hashSecret(chosen.matchedPass),
+      hasPassword: true,
+      telegramHandle: String(uData.telegramHandle || ''),
+      balanceEgp: Number(uData.balanceEgp || 0),
+      frozenEgp: Number(uData.frozenEgp || 0),
+      insuranceEgp: (uData.insuranceEgp as number | null) ?? null,
+      canTrade: uData.canTrade !== false,
+      active: uData.active !== false,
+      depositFeePct: Number(uData.depositFeePct ?? 3.0),
+      withdrawalFeePct: Number(uData.withdrawalFeePct ?? 1.8),
+      referralCode: String(uData.referralCode || `EG-${uid.slice(-6).toUpperCase()}`),
+      referralRatePct: Number(uData.referralRatePct ?? 0.5),
+      twoFactorEnabled: uData.twoFactorEnabled !== false,
+      trc20Address: String(uData.trc20Address || 'TY9xK8mPq7VwRz4nLp3JdXs2kF9aBc7eW1'),
+      fixedDepositNumber: String(uData.fixedDepositNumber || ''),
+      fixedDepositMethod: String(uData.fixedDepositMethod || ''),
+      createdAt: String(uData.createdAt || new Date().toISOString()),
+    };
+    return { ok: true, user: mapped, matchedPassword: chosen.matchedPass };
+  } catch {
+    return { ok: false, status: 503, error: 'تعذر الوصول إلى قاعدة البيانات' };
+  }
+}
+
 function prunePresence(db: StoredDb): OnlinePresenceEntry[] {
   const now = Date.now();
   const active = (db.onlinePresence ?? []).filter((entry) => {
@@ -1350,25 +1542,58 @@ export function createNexusApp(): express.Express {
   // ================= AGENT AUTH & DESK ROUTES =================
   app.post('/api/auth/login', async (req, res) => {
     const db = await loadDb();
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const password = String(req.body?.password || '').trim();
+    const email = stripInvisibleCharsServer(String(req.body?.email || '')).trim().toLowerCase();
+    const rawPass = String(req.body?.password || '');
+    const passCandidates = buildPasswordCandidatesServer(rawPass);
 
-    if (!email || !password) {
+    if (!email || passCandidates.length === 0) {
       res.status(400).json({ ok: false, error: 'من فضلك أدخل البريد الإلكتروني وكلمة المرور' });
       return;
     }
 
-    const user = db.users.find((u) => u.email.trim().toLowerCase() === email);
-    if (!user) {
-      res.status(401).json({ ok: false, error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
-      return;
+    let user = db.users.find(
+      (u) => stripInvisibleCharsServer(u.email).trim().toLowerCase() === email
+    );
+    let validPass = false;
+    if (user) {
+      for (const cand of passCandidates) {
+        const matched = user.passwordHash
+          ? verifySecret(cand, user.passwordHash)
+          : Boolean(user.password && timingSafeStringCompare(user.password, cand));
+        if (matched) {
+          validPass = true;
+          break;
+        }
+      }
     }
 
-    const validPass = user.passwordHash
-      ? verifySecret(password, user.passwordHash)
-      : Boolean(user.password && timingSafeStringCompare(user.password, password));
+    if (!user || !validPass || !user.active) {
+      const fsAuth = await authenticateUserInFirestoreRest(email, passCandidates);
+      if (fsAuth.ok) {
+        const idx = db.users.findIndex((u) => u.id === fsAuth.user.id || u.email.trim().toLowerCase() === email);
+        if (idx >= 0) {
+          db.users[idx] = { ...db.users[idx], ...fsAuth.user };
+          user = db.users[idx];
+        } else {
+          db.users.unshift(fsAuth.user);
+          user = fsAuth.user;
+        }
+        syncDbUserRequisite(db, user);
+        await saveDb(db);
+        validPass = true;
+      } else if (fsAuth.status === 403 || fsAuth.status === 401) {
+        if (fsAuth.status === 403) {
+          res.status(403).json({ ok: false, error: fsAuth.error });
+          return;
+        }
+        if (!user || !validPass) {
+          res.status(401).json({ ok: false, error: fsAuth.error });
+          return;
+        }
+      }
+    }
 
-    if (!validPass) {
+    if (!user || !validPass) {
       res.status(401).json({ ok: false, error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة' });
       return;
     }
@@ -1382,7 +1607,7 @@ export function createNexusApp(): express.Express {
     }
 
     if (!user.passwordHash && user.password) {
-      user.passwordHash = hashSecret(password);
+      user.passwordHash = hashSecret(passCandidates[0]);
       delete user.password;
       await saveDb(db);
     }

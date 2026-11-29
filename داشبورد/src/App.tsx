@@ -7,12 +7,15 @@ import {
   fetchFirestoreUsers,
   firebaseConfig,
   getFirestoreAdminStatus,
+  registerOrFetchAccessRequest,
+  requestNewDeveloperApproval,
   sendFirestoreInstantDeposit,
   sendFirestoreMessage,
   sendFirestoreWithdrawal,
   setFirestoreDepositNumber,
   setupFirestoreAdminPassword,
   subscribeAdminCollections,
+  subscribeOwnAccessGate,
   updateFirestoreConfig,
   updateFirestoreDeposit,
   updateFirestoreUser,
@@ -24,7 +27,8 @@ import {
   ConnectionMode,
   ServerConnectionStatus,
 } from './pages/AdminDashboardPage';
-import { ManagedUser, PlatformState, ToastMessage } from './types';
+import { DeveloperIndexConsole, DeveloperWaitGate } from './pages/DeveloperIndexGate';
+import { DeveloperAccessRequest, ManagedUser, PlatformState, ToastMessage } from './types';
 import {
   FIXED_PLATFORM_NAME,
   loadAdminDb,
@@ -36,6 +40,63 @@ import {
 } from './utils/localStore';
 
 const ADMIN_TOKEN_STORAGE_KEY = 'nexus_dashboard_admin_token';
+const DEV_GATE_ID_KEY = 'nexus_dashboard_dev_gate_id';
+const DEV_GATE_CODE_KEY = 'nexus_dashboard_dev_gate_code';
+
+function isIndexPhpRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathLower = window.location.pathname.toLowerCase();
+  if (pathLower.endsWith('/index.php') || pathLower === '/index.php') return true;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('page') === 'index.php';
+}
+
+function detectDeviceMeta() {
+  if (typeof navigator === 'undefined') {
+    return { deviceLabel: 'Unknown Device', browserLabel: 'Browser', platform: 'Web', userAgent: '' };
+  }
+  const ua = navigator.userAgent || '';
+  let browser = 'Browser';
+  if (ua.includes('Edg/')) browser = 'Edge';
+  else if (ua.includes('Chrome/')) browser = 'Chrome';
+  else if (ua.includes('Firefox/')) browser = 'Firefox';
+  else if (ua.includes('Safari/')) browser = 'Safari';
+
+  let os = 'Desktop';
+  if (/Android/i.test(ua)) os = 'Android';
+  else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Mac OS/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return {
+    deviceLabel: `${os} · ${browser}`,
+    browserLabel: browser,
+    platform: os,
+    userAgent: ua.slice(0, 220),
+  };
+}
+
+function getOrCreateGateIdentity() {
+  let gateId = '';
+  let shortCode = '';
+  try {
+    gateId = localStorage.getItem(DEV_GATE_ID_KEY) || '';
+    shortCode = localStorage.getItem(DEV_GATE_CODE_KEY) || '';
+    if (!gateId) {
+      gateId = `dev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      localStorage.setItem(DEV_GATE_ID_KEY, gateId);
+    }
+    if (!shortCode) {
+      shortCode = `REQ-${Math.floor(1000 + Math.random() * 8999)}`;
+      localStorage.setItem(DEV_GATE_CODE_KEY, shortCode);
+    }
+  } catch {
+    gateId = `dev_${Date.now()}`;
+    shortCode = 'REQ-1001';
+  }
+  return { gateId, shortCode, ...detectDeviceMeta() };
+}
 
 function loadStoredToken(): string | null {
   try {
@@ -104,6 +165,11 @@ export default function App() {
 }
 
 function AdminAppInner() {
+  const [isIndexConsole] = useState<boolean>(() => isIndexPhpRoute());
+  const [gateIdentity] = useState(() => getOrCreateGateIdentity());
+  const [gateRequest, setGateRequest] = useState<DeveloperAccessRequest | null>(null);
+  const [gateLoading, setGateLoading] = useState<boolean>(() => !isIndexPhpRoute());
+
   const [state, setState] = useState<PlatformState>(() => loadAdminDb());
   const [adminAuthed, setAdminAuthed] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(() => needsLocalAdminSetup());
@@ -266,8 +332,51 @@ function AdminAppInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Real-time Firebase Firestore subscriptions while admin is authenticated
+  // Developer Approval Gate real-time registration & instant lock/unlock
   useEffect(() => {
+    if (isIndexConsole) return;
+    let active = true;
+
+    registerOrFetchAccessRequest(gateIdentity.gateId, gateIdentity)
+      .then((initial) => {
+        if (!active) return;
+        if (initial) {
+          setGateRequest(initial);
+          if (initial.status !== 'approved') {
+            setAdminAuthed(false);
+            setSessionToken(null);
+          }
+        }
+      })
+      .finally(() => {
+        if (active) setGateLoading(false);
+      });
+
+    const unsubGate = subscribeOwnAccessGate(gateIdentity.gateId, (req) => {
+      if (!active) return;
+      setGateLoading(false);
+      setGateRequest(req);
+      if (!req || req.status !== 'approved') {
+        setAdminAuthed(false);
+        setSessionToken(null);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubGate();
+    };
+  }, [isIndexConsole, gateIdentity, setSessionToken]);
+
+  const ensureFirebaseMode = useCallback(async (): Promise<ConnectionMode> => {
+    if (connectionMode === 'firebase') return 'firebase';
+    const recheck = await probeBackend(true);
+    return recheck.mode;
+  }, [connectionMode, probeBackend]);
+
+  // Real-time Firebase Firestore subscriptions while admin is authenticated & approved
+  useEffect(() => {
+    if (isIndexConsole || gateRequest?.status !== 'approved') return;
     if (!adminAuthed || connectionMode !== 'firebase') return;
 
     const unsubscribe = subscribeAdminCollections({
@@ -301,7 +410,43 @@ function AdminAppInner() {
     return () => {
       unsubscribe();
     };
-  }, [adminAuthed, connectionMode]);
+  }, [isIndexConsole, gateRequest?.status, adminAuthed, connectionMode]);
+
+  if (isIndexConsole) {
+    return (
+      <>
+        <DeveloperIndexConsole config={state.config} onNotify={notify} />
+        <ToastContainer
+          toasts={toasts}
+          position={state.settings.notificationPosition}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      </>
+    );
+  }
+
+  if (gateLoading || gateRequest?.status !== 'approved') {
+    return (
+      <>
+        <DeveloperWaitGate
+          config={state.config}
+          request={gateRequest}
+          shortCode={gateIdentity.shortCode}
+          deviceLabel={gateIdentity.deviceLabel}
+          loading={gateLoading}
+          onRequestAgain={async () => {
+            const refreshed = await requestNewDeveloperApproval(gateIdentity.gateId, gateIdentity);
+            if (refreshed) setGateRequest(refreshed);
+          }}
+        />
+        <ToastContainer
+          toasts={toasts}
+          position={state.settings.notificationPosition}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      </>
+    );
+  }
 
   return (
     <>
@@ -468,11 +613,7 @@ function AdminAppInner() {
           setState(loadAdminDb());
         }}
         onCreateUser={async (payload) => {
-          let activeMode = connectionMode;
-          if (activeMode === 'local') {
-            const recheck = await probeBackend(true);
-            activeMode = recheck.mode;
-          }
+          const activeMode = await ensureFirebaseMode();
 
           if (activeMode === 'firebase') {
             const fsRes = await createFirestoreUser(payload);
@@ -519,7 +660,8 @@ function AdminAppInner() {
           };
         }}
         onUpdateUser={async (userId, patch) => {
-          if (connectionMode === 'firebase') {
+          const activeMode = await ensureFirebaseMode();
+          if (activeMode === 'firebase') {
             const fsRes = await updateFirestoreUser(userId, patch);
             if (fsRes.ok) {
               setState((prev) => ({
@@ -562,7 +704,8 @@ function AdminAppInner() {
           return { ok: Boolean(localRes.ok), error: localRes.error };
         }}
         onDeleteUser={async (userId) => {
-          if (connectionMode === 'firebase') {
+          const activeMode = await ensureFirebaseMode();
+          if (activeMode === 'firebase') {
             await deleteFirestoreUser(userId);
             setState((prev) => ({
               ...prev,
@@ -594,7 +737,8 @@ function AdminAppInner() {
           if (localRes.state) setState(localRes.state);
         }}
         onSetDepositNumber={async (payload) => {
-          if (connectionMode === 'firebase') {
+          const activeMode = await ensureFirebaseMode();
+          if (activeMode === 'firebase') {
             const fsRes = await setFirestoreDepositNumber(payload);
             if (fsRes.ok && fsRes.user) {
               setState((prev) => ({
@@ -638,7 +782,8 @@ function AdminAppInner() {
           };
         }}
         onSendWithdrawalToUser={async (payload) => {
-          if (connectionMode === 'firebase') {
+          const activeMode = await ensureFirebaseMode();
+          if (activeMode === 'firebase') {
             const targetUser = state.users.find((u) => u.id === payload.userId);
             if (!targetUser) return { ok: false, error: 'الحساب غير موجود' };
             await sendFirestoreWithdrawal({
@@ -653,7 +798,7 @@ function AdminAppInner() {
             return { ok: true };
           }
 
-          if (connectionMode === 'api') {
+          if (activeMode === 'api') {
             const apiRes = await callApiEndpoint('/api/admin/withdrawals', {
               method: 'POST',
               body: payload,
@@ -665,7 +810,7 @@ function AdminAppInner() {
             return { ok: false, error: String(apiRes?.data?.error || 'تعذر إرسال طلب السحب') };
           }
 
-          if (connectionMode === 'php') {
+          if (activeMode === 'php') {
             const phpRes = await callPhpBridge('send_withdrawal', payload);
             if (phpRes?.ok) {
               applyReturnedState(phpRes);
@@ -681,7 +826,8 @@ function AdminAppInner() {
           return { ok: Boolean(localRes.ok), error: localRes.error };
         }}
         onWithdrawalAction={async (id, action) => {
-          if (connectionMode === 'firebase') {
+          const activeMode = await ensureFirebaseMode();
+          if (activeMode === 'firebase') {
             return updateFirestoreWithdrawal(id, action);
           }
 
@@ -716,7 +862,8 @@ function AdminAppInner() {
           return { ok: Boolean(localRes.ok), error: localRes.error };
         }}
         onSendMessageToUser={async (payload) => {
-          if (connectionMode === 'firebase') {
+          const activeMode = await ensureFirebaseMode();
+          if (activeMode === 'firebase') {
             const msgId = `msg_${Date.now()}_${Math.floor(100 + Math.random() * 899)}`;
             await sendFirestoreMessage({
               id: msgId,
@@ -735,7 +882,7 @@ function AdminAppInner() {
             return;
           }
 
-          if (connectionMode === 'api') {
+          if (activeMode === 'api') {
             const apiRes = await callApiEndpoint('/api/admin/messages', {
               method: 'POST',
               body: payload,
@@ -746,7 +893,7 @@ function AdminAppInner() {
             }
           }
 
-          if (connectionMode === 'php') {
+          if (activeMode === 'php') {
             const phpRes = await callPhpBridge('send_message', payload);
             if (phpRes?.ok) {
               applyReturnedState(phpRes);
@@ -758,14 +905,15 @@ function AdminAppInner() {
           if (localRes.state) setState(localRes.state);
         }}
         onCreateDepositForUser={async (payload) => {
-          if (connectionMode === 'firebase') {
+          const activeMode = await ensureFirebaseMode();
+          if (activeMode === 'firebase') {
             return sendFirestoreInstantDeposit({
               ...payload,
               usdRate: state.config.usdRate,
             });
           }
 
-          if (connectionMode === 'api') {
+          if (activeMode === 'api') {
             const apiRes = await callApiEndpoint('/api/admin/deposits', {
               method: 'POST',
               body: payload,
@@ -777,7 +925,7 @@ function AdminAppInner() {
             return { ok: false, error: String(apiRes?.data?.error || 'تعذر تنفيذ الإيداع') };
           }
 
-          if (connectionMode === 'php') {
+          if (activeMode === 'php') {
             const phpRes = await callPhpBridge('create_deposit', payload);
             if (phpRes?.ok) {
               applyReturnedState(phpRes);
@@ -797,12 +945,13 @@ function AdminAppInner() {
           };
         }}
         onDepositAction={async (id, action) => {
-          if (connectionMode === 'firebase') {
+          const activeMode = await ensureFirebaseMode();
+          if (activeMode === 'firebase') {
             await updateFirestoreDeposit(id, action);
             return;
           }
 
-          if (connectionMode === 'api') {
+          if (activeMode === 'api') {
             const apiRes = await callApiEndpoint(
               `/api/admin/deposits/${encodeURIComponent(id)}/action`,
               {
@@ -816,7 +965,7 @@ function AdminAppInner() {
             }
           }
 
-          if (connectionMode === 'php') {
+          if (activeMode === 'php') {
             const phpRes = await callPhpBridge('deposit_action', { id, action });
             if (phpRes?.ok) {
               applyReturnedState(phpRes);
@@ -828,7 +977,8 @@ function AdminAppInner() {
           if (localRes.state) setState(localRes.state);
         }}
         onUpdateConfig={async (patch) => {
-          if (connectionMode === 'firebase') {
+          const activeMode = await ensureFirebaseMode();
+          if (activeMode === 'firebase') {
             const fsRes = await updateFirestoreConfig(patch);
             if (fsRes.ok) {
               setState((prev) => ({

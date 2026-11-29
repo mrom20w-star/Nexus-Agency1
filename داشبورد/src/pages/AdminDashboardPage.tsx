@@ -619,6 +619,15 @@ export function AdminDashboardPage({
 
         <div className="flex items-center gap-2 shrink-0">
 
+          <a
+            href="./index.php"
+            title="بوابة موافقة المطور (index.php)"
+            className="flex h-9 items-center gap-1.5 rounded-[10px] border border-[#c4454b]/35 bg-[#241317]/80 px-3 text-[12px] font-bold text-[#f09599] hover:bg-[#31181e] hover:text-white transition-colors whitespace-nowrap shrink-0 font-mono-num"
+          >
+            <Shield className="h-3.5 w-3.5 shrink-0" />
+            <span>index.php</span>
+          </a>
+
           <button
             type="button"
             onClick={jumpToCreatePlayer}

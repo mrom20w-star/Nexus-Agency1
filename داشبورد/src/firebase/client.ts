@@ -7,11 +7,21 @@ import {
   getDoc,
   getDocs,
   getFirestore,
+  onSnapshot,
   runTransaction,
   setDoc,
   updateDoc,
-} from 'firebase/firestore/lite';
-import { DepositOrder, ManagedUser, OnlinePresenceEntry, PlatformConfig, SmsMessage, WithdrawalOrder } from '../types';
+} from 'firebase/firestore';
+import {
+  DepositOrder,
+  DeveloperAccessRequest,
+  DeveloperAccessStatus,
+  ManagedUser,
+  OnlinePresenceEntry,
+  PlatformConfig,
+  SmsMessage,
+  WithdrawalOrder,
+} from '../types';
 
 export const FIXED_PLATFORM_NAME = 'Nexus Agency';
 
@@ -968,4 +978,341 @@ export async function updateFirestoreConfig(
   }
   await setDoc(cfgRef, updates, { merge: true });
   return { ok: true };
+}
+
+// ================= DEVELOPER APPROVAL GATE (index.php) =================
+
+function sanitizeAccessRequest(id: string, raw: Record<string, unknown>): DeveloperAccessRequest {
+  const st = String(raw.status || 'pending');
+  const status: DeveloperAccessStatus =
+    st === 'approved' || st === 'rejected' || st === 'pending' ? st : 'pending';
+  return {
+    id,
+    shortCode: String(raw.shortCode || `REQ-${id.slice(-4).toUpperCase()}`),
+    status,
+    deviceLabel: String(raw.deviceLabel || 'جهاز غير معروف'),
+    browserLabel: String(raw.browserLabel || 'Browser'),
+    platform: String(raw.platform || 'Web'),
+    userAgent: String(raw.userAgent || ''),
+    requestedAt: String(raw.requestedAt || new Date().toISOString()),
+    updatedAt: String(raw.updatedAt || new Date().toISOString()),
+    lastSeenAt: String(raw.lastSeenAt || new Date().toISOString()),
+    approvedAt: raw.approvedAt ? String(raw.approvedAt) : null,
+    rejectedAt: raw.rejectedAt ? String(raw.rejectedAt) : null,
+  };
+}
+
+export async function getDeveloperConsoleStatus(): Promise<{
+  ok: boolean;
+  needsSetup: boolean;
+  hasCustomDevPass: boolean;
+}> {
+  const probe = await probeFirestoreServer();
+  if (!probe.ok) return { ok: false, needsSetup: true, hasCustomDevPass: false };
+  try {
+    const snap = await getDoc(doc(firestoreDb, 'platform_meta', 'config'));
+    const data = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+    const hasCustom = Boolean(data.devApprovalHash && data.devApprovalSalt);
+    const hasAdmin = Boolean(data.adminHash && data.adminSalt);
+    return {
+      ok: true,
+      needsSetup: !hasCustom && !hasAdmin,
+      hasCustomDevPass: hasCustom,
+    };
+  } catch {
+    return { ok: false, needsSetup: true, hasCustomDevPass: false };
+  }
+}
+
+export async function verifyDeveloperConsolePassword(
+  password: string
+): Promise<{ ok: boolean; error?: string }> {
+  const clean = stripInvisibleChars(password).trim();
+  if (!clean) return { ok: false, error: 'أدخل كلمة مرور المطور' };
+  try {
+    const snap = await getDoc(doc(firestoreDb, 'platform_meta', 'config'));
+    if (!snap.exists()) {
+      return { ok: false, error: 'يرجى تعيين كلمة مرور المطور أولاً' };
+    }
+    const data = snap.data() as Record<string, unknown>;
+    const devSalt = String(data.devApprovalSalt || '');
+    const devHash = String(data.devApprovalHash || '');
+    if (devSalt && devHash) {
+      const cand = await sha256Hex(`${devSalt}:${clean}`);
+      if (cand === devHash) return { ok: true };
+      return { ok: false, error: 'كلمة مرور المطور غير صحيحة' };
+    }
+
+    const adminSalt = String(data.adminSalt || '');
+    const adminHash = String(data.adminHash || '');
+    if (adminSalt && adminHash) {
+      const cand = await sha256Hex(`${adminSalt}:${clean}`);
+      if (cand === adminHash) return { ok: true };
+      return { ok: false, error: 'كلمة مرور المطور غير صحيحة' };
+    }
+
+    return { ok: false, error: 'يرجى تعيين كلمة مرور المطور أولاً' };
+  } catch {
+    return { ok: false, error: 'تعذر التحقق من كلمة المرور على Firebase' };
+  }
+}
+
+export async function setupOrUpdateDeveloperPassword(
+  newPassword: string,
+  currentPassword?: string
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanNew = stripInvisibleChars(newPassword).trim();
+  if (cleanNew.length < 6) {
+    return { ok: false, error: 'يجب أن لا تقل كلمة مرور المطور عن 6 أحرف' };
+  }
+  const cfgRef = doc(firestoreDb, 'platform_meta', 'config');
+  const snap = await getDoc(cfgRef);
+  const existing = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+  const hasAny =
+    Boolean(existing.devApprovalHash && existing.devApprovalSalt) ||
+    Boolean(existing.adminHash && existing.adminSalt);
+
+  if (hasAny) {
+    const check = await verifyDeveloperConsolePassword(currentPassword || '');
+    if (!check.ok) {
+      return { ok: false, error: check.error || 'كلمة المرور الحالية غير صحيحة' };
+    }
+  }
+
+  const salt = randomSalt();
+  const hash = await sha256Hex(`${salt}:${cleanNew}`);
+  await setDoc(
+    cfgRef,
+    {
+      ...DEFAULT_CONFIG,
+      ...existing,
+      platformName: FIXED_PLATFORM_NAME,
+      devApprovalSalt: salt,
+      devApprovalHash: hash,
+    },
+    { merge: true }
+  );
+  return { ok: true };
+}
+
+export async function registerOrFetchAccessRequest(
+  gateId: string,
+  meta: {
+    shortCode: string;
+    deviceLabel: string;
+    browserLabel: string;
+    platform: string;
+    userAgent: string;
+  }
+): Promise<DeveloperAccessRequest | null> {
+  try {
+    const ref = doc(firestoreDb, 'dashboard_access_requests', gateId);
+    const snap = await getDoc(ref);
+    const now = new Date().toISOString();
+    if (!snap.exists()) {
+      const created: DeveloperAccessRequest = {
+        id: gateId,
+        shortCode: meta.shortCode,
+        status: 'pending',
+        deviceLabel: meta.deviceLabel,
+        browserLabel: meta.browserLabel,
+        platform: meta.platform,
+        userAgent: meta.userAgent,
+        requestedAt: now,
+        updatedAt: now,
+        lastSeenAt: now,
+        approvedAt: null,
+        rejectedAt: null,
+      };
+      await setDoc(ref, created);
+      return created;
+    }
+
+    const existing = sanitizeAccessRequest(gateId, snap.data() as Record<string, unknown>);
+    await updateDoc(ref, {
+      lastSeenAt: now,
+      deviceLabel: meta.deviceLabel,
+      browserLabel: meta.browserLabel,
+      platform: meta.platform,
+    }).catch(() => undefined);
+    return { ...existing, lastSeenAt: now };
+  } catch {
+    return null;
+  }
+}
+
+export async function requestNewDeveloperApproval(
+  gateId: string,
+  meta: {
+    shortCode: string;
+    deviceLabel: string;
+    browserLabel: string;
+    platform: string;
+    userAgent: string;
+  }
+): Promise<DeveloperAccessRequest | null> {
+  try {
+    const ref = doc(firestoreDb, 'dashboard_access_requests', gateId);
+    const now = new Date().toISOString();
+    const payload: DeveloperAccessRequest = {
+      id: gateId,
+      shortCode: meta.shortCode,
+      status: 'pending',
+      deviceLabel: meta.deviceLabel,
+      browserLabel: meta.browserLabel,
+      platform: meta.platform,
+      userAgent: meta.userAgent,
+      requestedAt: now,
+      updatedAt: now,
+      lastSeenAt: now,
+      approvedAt: null,
+      rejectedAt: null,
+    };
+    await setDoc(ref, payload, { merge: true });
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeOwnAccessGate(
+  gateId: string,
+  onUpdate: (req: DeveloperAccessRequest | null) => void
+): () => void {
+  const ref = doc(firestoreDb, 'dashboard_access_requests', gateId);
+  let stopped = false;
+
+  const unsubSnapshot = onSnapshot(
+    ref,
+    (snap) => {
+      if (stopped) return;
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate(sanitizeAccessRequest(snap.id, snap.data() as Record<string, unknown>));
+    },
+    () => {
+      // ignore transient listener error; fallback timer handles sync
+    }
+  );
+
+  const fallbackTimer = globalThis.setInterval(async () => {
+    if (stopped) return;
+    try {
+      const snap = await getDoc(ref);
+      if (stopped) return;
+      if (!snap.exists()) {
+        onUpdate(null);
+      } else {
+        onUpdate(sanitizeAccessRequest(snap.id, snap.data() as Record<string, unknown>));
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, 2500);
+
+  return () => {
+    stopped = true;
+    unsubSnapshot();
+    globalThis.clearInterval(fallbackTimer);
+  };
+}
+
+export function subscribeAllAccessRequests(
+  onUpdate: (items: DeveloperAccessRequest[]) => void
+): () => void {
+  const colRef = collection(firestoreDb, 'dashboard_access_requests');
+  let stopped = false;
+
+  const sortItems = (items: DeveloperAccessRequest[]) =>
+    items.sort((a, b) => Date.parse(b.updatedAt || b.requestedAt) - Date.parse(a.updatedAt || a.requestedAt));
+
+  const unsubSnapshot = onSnapshot(
+    colRef,
+    (snap) => {
+      if (stopped) return;
+      const list = snap.docs.map((d) =>
+        sanitizeAccessRequest(d.id, d.data() as Record<string, unknown>)
+      );
+      onUpdate(sortItems(list));
+    },
+    () => {
+      // fallback polling handles sync
+    }
+  );
+
+  const fallbackTimer = globalThis.setInterval(async () => {
+    if (stopped) return;
+    try {
+      const snap = await getDocs(colRef);
+      if (stopped) return;
+      const list = snap.docs.map((d) =>
+        sanitizeAccessRequest(d.id, d.data() as Record<string, unknown>)
+      );
+      onUpdate(sortItems(list));
+    } catch {
+      // ignore
+    }
+  }, 2500);
+
+  return () => {
+    stopped = true;
+    unsubSnapshot();
+    globalThis.clearInterval(fallbackTimer);
+  };
+}
+
+export async function setAccessRequestDecision(
+  gateId: string,
+  status: DeveloperAccessStatus
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const ref = doc(firestoreDb, 'dashboard_access_requests', gateId);
+    const now = new Date().toISOString();
+    const updates: Record<string, unknown> = {
+      status,
+      updatedAt: now,
+    };
+    if (status === 'approved') {
+      updates.approvedAt = now;
+      updates.rejectedAt = null;
+    } else if (status === 'rejected') {
+      updates.rejectedAt = now;
+    } else {
+      updates.approvedAt = null;
+      updates.rejectedAt = null;
+    }
+    await setDoc(ref, updates, { merge: true });
+    return { ok: true };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'تعذر تحديث حالة الطلب على Firebase',
+    };
+  }
+}
+
+export async function revokeAllApprovedRequests(): Promise<{ ok: boolean; count: number }> {
+  try {
+    const snap = await getDocs(collection(firestoreDb, 'dashboard_access_requests'));
+    const approvedDocs = snap.docs.filter((d) => d.data().status === 'approved');
+    const now = new Date().toISOString();
+    await Promise.all(
+      approvedDocs.map((d) =>
+        updateDoc(d.ref, {
+          status: 'rejected',
+          rejectedAt: now,
+          updatedAt: now,
+        })
+      )
+    );
+    return { ok: true, count: approvedDocs.length };
+  } catch {
+    return { ok: false, count: 0 };
+  }
+}
+
+export async function deleteAccessRequest(gateId: string): Promise<void> {
+  await deleteDoc(doc(firestoreDb, 'dashboard_access_requests', gateId));
 }
