@@ -12,6 +12,7 @@ import {
   sendFirestoreInstantDeposit,
   sendFirestoreMessage,
   sendFirestoreWithdrawal,
+  setAccessRequestDecision,
   setFirestoreDepositNumber,
   setupFirestoreAdminPassword,
   subscribeAdminCollections,
@@ -342,7 +343,9 @@ function AdminAppInner() {
         if (!active) return;
         if (initial) {
           setGateRequest(initial);
-          if (initial.status !== 'approved') {
+          if (initial.status === 'approved') {
+            setAdminAuthed(true);
+          } else {
             setAdminAuthed(false);
             setSessionToken(null);
           }
@@ -356,7 +359,9 @@ function AdminAppInner() {
       if (!active) return;
       setGateLoading(false);
       setGateRequest(req);
-      if (!req || req.status !== 'approved') {
+      if (req?.status === 'approved') {
+        setAdminAuthed(true);
+      } else {
         setAdminAuthed(false);
         setSessionToken(null);
       }
@@ -565,6 +570,7 @@ function AdminAppInner() {
           } else if (connectionMode === 'php') {
             await callPhpBridge('logout', {});
           }
+          await setAccessRequestDecision(gateIdentity.gateId, 'pending').catch(() => undefined);
           setSessionToken(null);
           setAdminAuthed(false);
         }}

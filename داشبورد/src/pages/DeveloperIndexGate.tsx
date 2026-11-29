@@ -123,8 +123,8 @@ export function DeveloperWaitGate({
 
           <p className="text-[13.5px] text-[#d5c2c5] leading-relaxed max-w-sm">
             {isRejected
-              ? 'تم رفض طلب دخولك إلى لوحة التحكم أو إنهاء الجلسة من المطور عبر بوابة index.php.'
-              : 'تم إرسال طلب دخولك إلى لوحة التحكم بنجاح. بمجرد موافقة المطور من بوابة index.php سيفتح معك النظام تلقائياً في نفس اللحظة.'}
+              ? 'تم رفض طلب دخولك إلى لوحة التحكم أو إنهاء الجلسة من المطور.'
+              : 'تم إرسال طلب دخولك إلى لوحة التحكم بنجاح. بمجرد موافقة المطور سيفتح معك النظام تلقائياً في نفس اللحظة.'}
           </p>
         </div>
 
@@ -175,16 +175,6 @@ export function DeveloperWaitGate({
           <RefreshCw className={`h-4 w-4 ${resending ? 'animate-spin' : ''}`} />
           <span>{isRejected ? 'طلب موافقة جديدة من المطور' : 'تحديث حالة الموافقة'}</span>
         </button>
-
-        <div className="pt-2 border-t border-[#c4454b]/18 flex items-center justify-between text-[11.5px] text-[#a38f92]">
-          <span>بوابة الحماية المباشرة</span>
-          <a
-            href="./index.php"
-            className="text-[#f09599] hover:text-white underline underline-offset-4 transition-colors font-mono-num"
-          >
-            index.php
-          </a>
-        </div>
       </div>
     </div>
   );
