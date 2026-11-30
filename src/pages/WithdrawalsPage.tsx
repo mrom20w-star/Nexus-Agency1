@@ -471,7 +471,15 @@ export function WithdrawalsPage({
               type="text"
               value={requisiteNumber}
               onChange={(e) => setRequisiteNumber(e.target.value)}
-              placeholder={destinationMethod === 'باينانس' ? 'ID أو عنوان باينانس' : '010xxxxxxxx'}
+              placeholder={
+                destinationMethod === 'باينانس'
+                  ? 'معرف باينانس (Binance Pay ID)'
+                  : destinationMethod === 'اتصالات كاش'
+                  ? '011xxxxxxxx'
+                  : destinationMethod === 'أورنج كاش'
+                  ? '012xxxxxxxx'
+                  : '010xxxxxxxx'
+              }
               className="w-full rounded-[10px] border border-[#c4454b]/25 bg-[#120c0e]/85 px-3 py-2.5 text-[13.5px] font-mono-num text-white outline-none focus:border-[#d15b62]"
             />
           </div>

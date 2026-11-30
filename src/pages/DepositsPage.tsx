@@ -344,11 +344,19 @@ export function DepositsPage({
                   placeholder={
                     selectedMethod === 'باينانس'
                       ? lang === 'ar'
-                        ? 'أدخل رقم الوكيل أو المدير / معرف باينانس'
-                        : 'Enter Agent/Manager Binance ID'
+                        ? 'أدخل معرف باينانس (Binance Pay ID / TRC-20)'
+                        : 'Enter Binance Pay ID / TRC-20'
+                      : selectedMethod === 'اتصالات كاش'
+                      ? lang === 'ar'
+                        ? 'أدخل رقم محفظة اتصالات كاش (مثال: 011xxxxxxxx)'
+                        : 'Enter Etisalat Cash number (e.g. 011xxxxxxxx)'
+                      : selectedMethod === 'أورنج كاش'
+                      ? lang === 'ar'
+                        ? 'أدخل رقم محفظة أورنج كاش (مثال: 012xxxxxxxx)'
+                        : 'Enter Orange Cash number (e.g. 012xxxxxxxx)'
                       : lang === 'ar'
-                      ? 'أدخل رقم الوكيل أو المدير (مثال: 010xxxxxxxx)'
-                      : 'Enter Agent or Manager Number (e.g. 010xxxxxxxx)'
+                      ? 'أدخل رقم محفظة فودافون كاش (مثال: 010xxxxxxxx)'
+                      : 'Enter Vodafone Cash number (e.g. 010xxxxxxxx)'
                   }
                   className="h-10.5 w-full rounded-[10px] border border-[#c4454b]/30 bg-[#120c0e]/85 px-3.5 text-[14px] font-mono-num font-semibold text-white placeholder:text-[#8f7b7e] outline-none focus:border-[#d15b62]"
                 />

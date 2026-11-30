@@ -7,8 +7,8 @@ import {
   HelpCircle,
   Inbox,
   Landmark,
-  Lock,
   MinusSquare,
+  PhoneCall,
   PlusSquare,
   TrendingUp,
 } from 'lucide-react';
@@ -105,7 +105,10 @@ export function ProfilePage({
     {
       route: '/requisite',
       title: t(lang, 'requisite'),
-      desc: lang === 'ar' ? 'وسيلة دفع واحدة: فودافون · اتصالات · أورنج · باينانس' : 'Single method: Vodafone · Etisalat · Orange · Binance',
+      desc:
+        lang === 'ar'
+          ? 'فودافون كاش · اتصالات كاش · أورنج كاش · باينانس'
+          : 'Vodafone Cash · Etisalat Cash · Orange Cash · Binance',
       count: requisitesCount,
       icon: <CreditCard className="h-4.5 w-4.5" />,
       accent: 'text-[#f09599] bg-[#b83b44]/15 border-[#c4454b]/30',
@@ -261,8 +264,8 @@ export function ProfilePage({
 
                 <div className="shrink-0 min-w-[220px] rounded-[12px] border border-[#c4454b]/35 bg-[#c4454b]/[0.12] backdrop-blur-md px-4 py-3.5">
                   <div className="flex items-center gap-2 text-[12px] text-[#f3a6aa]">
-                    <Lock className="h-3 w-3 shrink-0" />
-                    <span>{lang === 'ar' ? 'رقم الوكيل الثابت' : 'Fixed Agent Number'}</span>
+                    <PhoneCall className="h-3 w-3 shrink-0" />
+                    <span>{lang === 'ar' ? 'رقم الوكيل أو المدير' : 'Agent / Manager Number'}</span>
                     {fixedNumberForAccount && (
                       <button
                         type="button"

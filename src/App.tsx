@@ -656,10 +656,15 @@ export default function App() {
             });
             if (!r.ok) return r;
           } else if (url.startsWith('/api/agent/requisites')) {
-            return {
-              ok: false,
-              error: 'إضافة وتعديل رقم المحفظة ووسيلة الدفع يتم من لوحة تحكم الإدارة فقط',
-            };
+            const r = await saveFirestoreAgentNumber(uid, {
+              number: String(payload.accountNumber || payload.number || ''),
+              method: payload.bankName
+                ? String(payload.bankName)
+                : payload.method
+                ? String(payload.method)
+                : undefined,
+            });
+            if (!r.ok) return r;
           }
 
           await refreshFirestoreSlice();
@@ -937,6 +942,9 @@ export default function App() {
               requisites={agentState.requisites}
               currentAccount={currentAccount}
               settings={activeSettings}
+              onSaveAgentNumber={async (payload) =>
+                agentMutate('/api/agent/agent-number', 'POST', payload)
+              }
               onNotify={notify}
             />
           )}

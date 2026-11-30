@@ -1,39 +1,99 @@
-import React, { useMemo, useState } from 'react';
-import { Copy, CreditCard, Lock, Search, Wallet } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Copy, CreditCard, Save, Search, Wallet } from 'lucide-react';
 import { DetailDrawer } from '../components/DetailDrawer';
 import { QrCodeSvg } from '../components/QrCodeSvg';
 import { StatusBadge } from '../components/StatusBadge';
 import { t } from '../i18n';
-import { AccountDesk, AppSettings, Requisite } from '../types';
+import {
+  ALLOWED_PAYMENT_METHODS,
+  AllowedPaymentMethod,
+  AccountDesk,
+  AppSettings,
+  Requisite,
+} from '../types';
 import { formatMoney } from '../utils/format';
+
+function getWalletPlaceholder(method: AllowedPaymentMethod, lang: 'ar' | 'en'): string {
+  if (method === 'باينانس') {
+    return lang === 'ar'
+      ? 'أدخل معرف باينانس (Binance Pay ID / TRC-20)'
+      : 'Enter Binance Pay ID / TRC-20';
+  }
+  if (method === 'اتصالات كاش') {
+    return lang === 'ar'
+      ? 'أدخل رقم محفظة اتصالات كاش (مثال: 011xxxxxxxx)'
+      : 'Enter Etisalat Cash number (e.g. 011xxxxxxxx)';
+  }
+  if (method === 'أورنج كاش') {
+    return lang === 'ar'
+      ? 'أدخل رقم محفظة أورنج كاش (مثال: 012xxxxxxxx)'
+      : 'Enter Orange Cash number (e.g. 012xxxxxxxx)';
+  }
+  return lang === 'ar'
+    ? 'أدخل رقم محفظة فودافون كاش (مثال: 010xxxxxxxx)'
+    : 'Enter Vodafone Cash number (e.g. 010xxxxxxxx)';
+}
+
+function getWalletSubtitle(method: AllowedPaymentMethod, lang: 'ar' | 'en'): string {
+  if (method === 'باينانس') return lang === 'ar' ? 'Binance Pay / TRC-20' : 'Binance Pay / TRC-20';
+  if (method === 'اتصالات كاش') return lang === 'ar' ? 'محفظة 011' : '011 Wallet';
+  if (method === 'أورنج كاش') return lang === 'ar' ? 'محفظة 012' : '012 Wallet';
+  return lang === 'ar' ? 'محفظة 010' : '010 Wallet';
+}
 
 export function RequisitesPage({
   requisites,
   currentAccount,
   settings,
+  onSaveAgentNumber,
   onNotify,
 }: {
   requisites: Requisite[];
   currentAccount: AccountDesk;
   settings: AppSettings;
+  onSaveAgentNumber: (payload: {
+    number: string;
+    method: AllowedPaymentMethod;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onNotify: (type: 'success' | 'error' | 'warning', title: string, message?: string) => void;
 }) {
   const lang = settings.lang;
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedMethod, setSelectedMethod] = useState<AllowedPaymentMethod>(() => {
+    const candidate = currentAccount.fixedDepositMethod as AllowedPaymentMethod | undefined;
+    return candidate && ALLOWED_PAYMENT_METHODS.includes(candidate) ? candidate : 'فودافون كاش';
+  });
+  const [walletInput, setWalletInput] = useState(
+    () => (currentAccount.fixedDepositNumber || '').trim()
+  );
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const candidate = currentAccount.fixedDepositMethod as AllowedPaymentMethod | undefined;
+    if (candidate && ALLOWED_PAYMENT_METHODS.includes(candidate)) {
+      setSelectedMethod(candidate);
+    }
+  }, [currentAccount.fixedDepositMethod]);
+
+  useEffect(() => {
+    setWalletInput((currentAccount.fixedDepositNumber || '').trim());
+  }, [currentAccount.fixedDepositNumber]);
+
+  const savedNumber = (currentAccount.fixedDepositNumber || '').trim();
+  const savedMethod = (currentAccount.fixedDepositMethod || '').trim();
 
   const accountRequisites = useMemo(() => {
     const matched = requisites.filter((r) => r.accountId === currentAccount.account_id);
     if (matched.length > 0) return matched;
-    const fixedNum = (currentAccount.fixedDepositNumber || '').trim();
-    if (!fixedNum) return [];
-    const methodName = (currentAccount.fixedDepositMethod || '').trim() || 'فودافون كاش';
+    if (!savedNumber) return [];
+    const methodName = savedMethod || 'فودافون كاش';
     const synthesized: Requisite = {
       id: `req_${currentAccount.account_id}`,
       accountId: currentAccount.account_id,
       bankName: methodName,
       ownerName: currentAccount.username,
-      accountNumber: fixedNum,
+      accountNumber: savedNumber,
       type: methodName === 'باينانس' ? 'instapay' : 'wallet',
       minOrder: 100,
       maxOrder: 30000,
@@ -46,10 +106,10 @@ export function RequisitesPage({
   }, [
     requisites,
     currentAccount.account_id,
-    currentAccount.fixedDepositNumber,
-    currentAccount.fixedDepositMethod,
     currentAccount.username,
     currentAccount.depositFeePct,
+    savedNumber,
+    savedMethod,
   ]);
 
   const filtered = useMemo(() => {
@@ -81,10 +141,45 @@ export function RequisitesPage({
     }
   };
 
+  const handleSaveWallet = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const clean = walletInput.trim();
+    if (!clean) {
+      onNotify(
+        'error',
+        lang === 'ar'
+          ? `أدخل رقم ${selectedMethod} أولاً`
+          : `Enter your ${selectedMethod} number first`
+      );
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await onSaveAgentNumber({
+        number: clean,
+        method: selectedMethod,
+      });
+      if (res.ok) {
+        onNotify(
+          'success',
+          lang === 'ar' ? 'تم حفظ وسيلة الدفع بنجاح' : 'Payment wallet saved',
+          `${selectedMethod}: ${clean}`
+        );
+      } else {
+        onNotify(
+          'error',
+          res.error || (lang === 'ar' ? 'تعذر حفظ وسيلة الدفع' : 'Failed to save wallet')
+        );
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="hpay-toolbar flex flex-wrap items-center justify-between gap-3 border-b border-[#c4454b]/26 bg-[#280e14]/58 backdrop-blur-md px-4 lg:px-6 py-3 shrink-0">
-        <div className="relative flex-1 max-w-sm">
+        <div className="relative flex-1 min-w-[200px] max-w-sm">
           <Search className="pointer-events-none absolute top-1/2 -translate-y-1/2 start-3 h-3.5 w-3.5 text-[#a38f92]" />
           <input
             type="text"
@@ -92,33 +187,121 @@ export function RequisitesPage({
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
               lang === 'ar'
-                ? 'ابحث بالوسيلة أو رقم المحفظة أو المالك...'
-                : 'Search method, wallet, or owner...'
+                ? 'ابحث باسم المحفظة أو الرقم...'
+                : 'Search wallet name or number...'
             }
             className="h-9 w-full rounded-[10px] border border-[#c4454b]/25 bg-[#120c0e]/85 ps-9 pe-3 text-[13px] text-white placeholder:text-[#a38f92] outline-none focus:border-[#d15b62]"
           />
         </div>
 
-        <div className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[#c4454b]/30 bg-[#201518]/80 px-3.5 text-[12px] font-semibold text-[#f3a6aa] whitespace-nowrap">
-          <Lock className="h-3.5 w-3.5 text-[#f09599]" />
-          <span>
-            {lang === 'ar' ? 'تعيين وتعديل من الإدارة فقط' : 'Managed by Admin Only'}
-          </span>
-        </div>
+        {savedNumber ? (
+          <div className="inline-flex h-9 items-center gap-2 rounded-[10px] border border-[#00e344]/35 bg-[#00e344]/10 px-3.5 text-[12px] text-[#00e344] whitespace-nowrap">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="font-semibold">{savedMethod || 'فودافون كاش'}:</span>
+            <span className="font-mono-num font-bold text-white">{savedNumber}</span>
+            <button
+              type="button"
+              onClick={(e) => copyNum(savedNumber, e)}
+              className="text-[#f09599] hover:text-white cursor-pointer"
+              aria-label={t(lang, 'copy')}
+            >
+              <Copy className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : (
+          <div className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[#c4454b]/30 bg-[#201518]/80 px-3.5 text-[12px] font-semibold text-[#f3a6aa] whitespace-nowrap">
+            <Wallet className="h-3.5 w-3.5 text-[#f09599]" />
+            <span>
+              {lang === 'ar'
+                ? 'فودافون كاش · اتصالات كاش · أورنج كاش · باينانس'
+                : 'Vodafone · Etisalat · Orange · Binance'}
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto scrollbar-dark p-4 lg:p-6 space-y-4">
-        <div className="flex items-start gap-2.5 rounded-[12px] border border-[#c4454b]/35 bg-[#c4454b]/14 px-4 py-3 text-[12.5px] text-[#f3a6aa]">
-          <Lock className="h-4 w-4 text-[#f09599] shrink-0 mt-0.5" />
-          <span>
-            {lang === 'ar'
-              ? 'تتم إضافة وتعديل وسيلة الدفع ورقم المحفظة من لوحة تحكم الإدارة فقط عن طريق البريد الإلكتروني (Gmail)، ولا يمكن للوكيل إضافتهما أو تعديلهما.'
-              : 'Payment method and wallet number are assigned and managed exclusively by Admin from the Dashboard via your email and cannot be modified here.'}
-          </span>
-        </div>
+        <form
+          onSubmit={handleSaveWallet}
+          className="rounded-[14px] border border-[#c4454b]/35 bg-gradient-to-l from-[#b83b44]/22 via-[#280e14]/72 to-[#201518]/75 backdrop-blur-xl p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[11px] border border-[#c4454b]/40 bg-[#b83b44]/22 text-[#f09599]">
+                <Wallet className="h-5 w-5" />
+              </span>
+              <div>
+                <h2 className="text-[15px] font-bold text-white">
+                  {lang === 'ar' ? 'إضافة أو تعديل وسيلة الدفع' : 'Set or Update Payment Wallet'}
+                </h2>
+                <p className="text-[12px] text-[#c7b3b6]">
+                  {lang === 'ar'
+                    ? 'اختر محفظتك (فودافون كاش، اتصالات كاش، أورنج كاش، باينانس) وأدخل الرقم للحفظ'
+                    : 'Choose one wallet (Vodafone Cash, Etisalat Cash, Orange Cash, or Binance) and save your number'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {ALLOWED_PAYMENT_METHODS.map((method) => {
+              const active = selectedMethod === method;
+              return (
+                <button
+                  key={method}
+                  type="button"
+                  onClick={() => setSelectedMethod(method)}
+                  className={`flex flex-col items-start rounded-[11px] border px-3.5 py-2.5 text-start transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[#d15b62] bg-[#b83b44]/30 text-white'
+                      : 'border-[#c4454b]/22 bg-[#120c0e]/75 text-[#c7b3b6] hover:border-[#c4454b]/45 hover:text-white'
+                  }`}
+                >
+                  <span className="text-[13px] font-bold">{method}</span>
+                  <span className="text-[11px] text-[#a38f92] mt-0.5">
+                    {getWalletSubtitle(method, lang)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="flex-1">
+              <label className="sr-only" htmlFor="requisite-wallet-input">
+                {selectedMethod}
+              </label>
+              <input
+                id="requisite-wallet-input"
+                type="text"
+                value={walletInput}
+                onChange={(e) => setWalletInput(e.target.value)}
+                placeholder={getWalletPlaceholder(selectedMethod, lang)}
+                className="h-10.5 w-full rounded-[10px] border border-[#c4454b]/30 bg-[#120c0e]/85 px-3.5 text-[14px] font-mono-num font-semibold text-white placeholder:text-[#8f7b7e] outline-none focus:border-[#d15b62]"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex h-10.5 items-center justify-center gap-2 rounded-[10px] border border-[#f29b9f]/25 bg-[#b83b44]/90 hover:bg-[#c94a53] disabled:opacity-60 px-5 text-[13.5px] font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Save className="h-4 w-4" />
+              <span>
+                {saving
+                  ? lang === 'ar'
+                    ? 'جاري الحفظ...'
+                    : 'Saving...'
+                  : lang === 'ar'
+                  ? 'حفظ المحفظة'
+                  : 'Save Wallet'}
+              </span>
+            </button>
+          </div>
+        </form>
 
         {filtered.length === 0 ? (
-          <div className="flex h-60 flex-col items-center justify-center gap-3 rounded-[14px] border border-[#c4454b]/22 bg-[#201518]/55 px-6 text-center text-[#a38f92]">
+          <div className="flex h-52 flex-col items-center justify-center gap-3 rounded-[14px] border border-[#c4454b]/22 bg-[#201518]/55 px-6 text-center text-[#a38f92]">
             <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#c4454b]/30 bg-[#c4454b]/12 text-[#f09599]">
               <Wallet className="h-5 w-5" />
             </span>
@@ -126,14 +309,14 @@ export function RequisitesPage({
               {search.trim()
                 ? t(lang, 'nothingFound')
                 : lang === 'ar'
-                ? 'لم يتم تعيين رقم محفظة لحسابك بعد'
-                : 'No wallet number assigned yet'}
+                ? 'لم تتم إضافة رقم محفظة بعد'
+                : 'No wallet number saved yet'}
             </p>
             {!search.trim() && (
               <p className="max-w-md text-[12.5px] text-[#c7b3b6]">
                 {lang === 'ar'
-                  ? 'يتم ربط وسيلة الدفع ورقم المحفظة بحسابك من لوحة تحكم الإدارة فقط بالبريد الإلكتروني.'
-                  : 'Admin assigns your payment method and wallet number from the Dashboard using your email.'}
+                  ? 'اختر فودافون كاش أو اتصالات كاش أو أورنج كاش أو باينانس في الأعلى وأدخل الرقم لحفظه.'
+                  : 'Select Vodafone Cash, Etisalat Cash, Orange Cash, or Binance above and enter your number to save.'}
               </p>
             )}
           </div>
@@ -249,15 +432,6 @@ export function RequisitesPage({
             <div className="flex flex-col items-center rounded-[12px] border border-[#c4454b]/22 bg-[#201518]/70 p-4 gap-2">
               <QrCodeSvg value={`req:${selected.id}:${selected.accountNumber}`} size={124} />
               <span className="text-[11.5px] font-mono-num text-[#a38f92]">{selected.id}</span>
-            </div>
-
-            <div className="flex items-start gap-2 rounded-[10px] border border-[#c4454b]/30 bg-[#c4454b]/12 p-3 text-[12px] text-[#f3a6aa]">
-              <Lock className="h-4 w-4 text-[#f09599] shrink-0 mt-0.5" />
-              <span>
-                {lang === 'ar'
-                  ? 'بيانات وسيلة الدفع ورقم المحفظة للعرض والنسخ فقط — التعديل أو التغيير يتم من لوحة تحكم الإدارة.'
-                  : 'Payment method details are read-only. Updates are made exclusively by Admin from the Dashboard.'}
-              </span>
             </div>
 
             <div className="rounded-[12px] border border-[#c4454b]/22 bg-[#201518]/70 p-4 space-y-3 text-[13px]">
