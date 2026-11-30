@@ -614,6 +614,55 @@ export async function updateFirestoreAgentSettings(
   await setDoc(doc(firestoreDb, 'user_settings', userId), patch, { merge: true });
 }
 
+export async function saveFirestoreAgentNumber(
+  userId: string,
+  payload: { number: string; method?: string }
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanNumber = stripInvisibleChars(String(payload.number || '')).trim();
+  if (!cleanNumber) {
+    return { ok: false, error: 'أدخل رقم الوكيل أو المدير أولاً' };
+  }
+
+  const uRef = doc(firestoreDb, 'users', userId);
+  const uSnap = await getDoc(uRef);
+  if (!uSnap.exists()) {
+    return { ok: false, error: 'الحساب غير موجود' };
+  }
+  const user = parseUserDoc(uSnap.id, uSnap.data() as Record<string, unknown>);
+
+  const requestedMethod = String(payload.method || '').trim();
+  const resolvedMethod =
+    requestedMethod && ALLOWED_METHOD_SET.has(requestedMethod)
+      ? requestedMethod
+      : user.fixedDepositMethod && ALLOWED_METHOD_SET.has(user.fixedDepositMethod)
+      ? user.fixedDepositMethod
+      : 'فودافون كاش';
+
+  await updateDoc(uRef, {
+    fixedDepositNumber: cleanNumber,
+    fixedDepositMethod: resolvedMethod,
+  });
+
+  const reqId = `req_${user.id}`;
+  await setDoc(doc(firestoreDb, 'requisites', reqId), {
+    id: reqId,
+    userId: user.id,
+    accountId: `acc_${user.id}`,
+    bankName: resolvedMethod,
+    ownerName: user.displayName,
+    accountNumber: cleanNumber,
+    type: resolvedMethod === 'باينانس' ? 'instapay' : 'wallet',
+    minOrder: 100,
+    maxOrder: 30000,
+    dailyLimit: 150000,
+    dailyUsed: 0,
+    bidRate: Number(user.depositFeePct ?? 3.0),
+    active: true,
+  });
+
+  return { ok: true };
+}
+
 export async function createFirestoreAgentDeposit(
   userId: string,
   payload: { amountLocal: number; paymentMethod: string; senderNumber?: string; note?: string }

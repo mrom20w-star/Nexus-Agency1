@@ -1,11 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
-  Clock,
+  CheckCircle2,
   Copy,
   Download,
-  Lock,
-  Plus,
+  PhoneCall,
+  Save,
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -22,7 +21,6 @@ import {
   AppSettings,
   DepositOrder,
   DepositStatus,
-  PlatformConfig,
 } from '../types';
 import {
   downloadCsv,
@@ -35,16 +33,11 @@ import {
 interface DepositsPageProps {
   deposits: DepositOrder[];
   currentAccount: AccountDesk;
-  config: PlatformConfig;
   settings: AppSettings;
-  triggerCreate?: boolean;
-  onClearTriggerCreate?: () => void;
   onAction: (id: string, action: 'cancel' | 'dispute') => Promise<void>;
-  onCreateDeposit: (payload: {
-    paymentMethod: AllowedPaymentMethod;
-    amountLocal: number;
-    senderNumber?: string;
-    note?: string;
+  onSaveAgentNumber: (payload: {
+    number: string;
+    method: AllowedPaymentMethod;
   }) => Promise<{ ok: boolean; error?: string }>;
   onNotify: (type: 'success' | 'error' | 'warning', title: string, message?: string) => void;
 }
@@ -52,12 +45,9 @@ interface DepositsPageProps {
 export function DepositsPage({
   deposits,
   currentAccount,
-  config,
   settings,
-  triggerCreate = false,
-  onClearTriggerCreate,
   onAction,
-  onCreateDeposit,
+  onSaveAgentNumber,
   onNotify,
 }: DepositsPageProps) {
   const lang = settings.lang;
@@ -72,15 +62,14 @@ export function DepositsPage({
   const [draftMax, setDraftMax] = useState('');
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
   const [selectedMethod, setSelectedMethod] = useState<AllowedPaymentMethod>(() => {
     const candidate = currentAccount.fixedDepositMethod as AllowedPaymentMethod | undefined;
     return candidate && ALLOWED_PAYMENT_METHODS.includes(candidate) ? candidate : 'فودافون كاش';
   });
-  const [depositAmount, setDepositAmount] = useState('1000');
-  const [senderNumber, setSenderNumber] = useState('');
-  const [depositNote, setDepositNote] = useState('');
-  const [submittingDeposit, setSubmittingDeposit] = useState(false);
+  const [agentNumberInput, setAgentNumberInput] = useState(
+    () => (currentAccount.fixedDepositNumber || '').trim()
+  );
+  const [savingNumber, setSavingNumber] = useState(false);
   const [page, setPage] = useState(1);
 
   useEffect(() => {
@@ -91,35 +80,11 @@ export function DepositsPage({
   }, [currentAccount.fixedDepositMethod]);
 
   useEffect(() => {
-    if (triggerCreate) {
-      setSelectedId(null);
-      setCreateOpen(true);
-      onClearTriggerCreate?.();
-    }
-  }, [triggerCreate, onClearTriggerCreate]);
+    setAgentNumberInput((currentAccount.fixedDepositNumber || '').trim());
+  }, [currentAccount.fixedDepositNumber]);
 
-  const hasFixedAgentNumber = Boolean((currentAccount.fixedDepositNumber || '').trim());
-  const lockedAgentMethod =
-    hasFixedAgentNumber &&
-    currentAccount.fixedDepositMethod &&
-    ALLOWED_PAYMENT_METHODS.includes(currentAccount.fixedDepositMethod as AllowedPaymentMethod)
-      ? (currentAccount.fixedDepositMethod as AllowedPaymentMethod)
-      : null;
-
-  const resolvedFixedNumber = useMemo(() => {
-    const userNum = (currentAccount.fixedDepositNumber || '').trim();
-    if (userNum) return userNum;
-    const m = config.depositMethodNumbers ?? {};
-    const methodNum =
-      selectedMethod === 'فودافون كاش'
-        ? m.vodafone
-        : selectedMethod === 'اتصالات كاش'
-        ? m.etisalat
-        : selectedMethod === 'أورنج كاش'
-        ? m.orange
-        : m.binance;
-    return (methodNum || '').trim() || (config.defaultDepositNumber || '').trim();
-  }, [currentAccount.fixedDepositNumber, config, selectedMethod]);
+  const savedNumber = (currentAccount.fixedDepositNumber || '').trim();
+  const savedMethod = (currentAccount.fixedDepositMethod || '').trim();
 
   const accountDeposits = useMemo(
     () => deposits.filter((d) => d.accountId === currentAccount.account_id),
@@ -158,6 +123,7 @@ export function DepositsPage({
   };
 
   const copyText = async (val: string) => {
+    if (!val) return;
     try {
       await navigator.clipboard.writeText(val);
       onNotify('success', t(lang, 'copied'), val);
@@ -168,7 +134,7 @@ export function DepositsPage({
 
   const handleExport = () => {
     downloadCsv(
-      `nexus-deposits-${currentAccount.currency}.csv`,
+      `nexus-orders-${currentAccount.currency}.csv`,
       [t(lang, 'orderId'), t(lang, 'amount'), t(lang, 'usdt'), t(lang, 'income'), t(lang, 'bank'), t(lang, 'status'), t(lang, 'date')],
       filtered.map((d) => [
         d.orderId,
@@ -183,45 +149,36 @@ export function DepositsPage({
     onNotify('success', t(lang, 'exportCsv'));
   };
 
-  const handleSubmitNewDeposit = async () => {
-    const amt = Number(depositAmount);
-    if (!Number.isFinite(amt) || amt <= 0) {
-      onNotify('error', lang === 'ar' ? 'أدخل مبلغ إيداع صحيح' : 'Enter a valid deposit amount');
-      return;
-    }
-    if (!resolvedFixedNumber) {
+  const handleSaveNumber = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const clean = agentNumberInput.trim();
+    if (!clean) {
       onNotify(
         'error',
-        lang === 'ar'
-          ? 'لم يتم تعيين رقم إيداع ثابت بعد من الإدارة'
-          : 'No fixed deposit number assigned by Admin yet'
+        lang === 'ar' ? 'أدخل رقم الوكيل أو المدير أولاً' : 'Enter the agent or manager number first'
       );
       return;
     }
-    setSubmittingDeposit(true);
+    setSavingNumber(true);
     try {
-      const res = await onCreateDeposit({
-        paymentMethod: selectedMethod,
-        amountLocal: amt,
-        senderNumber: senderNumber.trim() || undefined,
-        note: depositNote.trim() || undefined,
+      const res = await onSaveAgentNumber({
+        number: clean,
+        method: selectedMethod,
       });
       if (res.ok) {
-        setCreateOpen(false);
-        setSenderNumber('');
-        setDepositNote('');
         onNotify(
           'success',
-          lang === 'ar' ? 'تم إرسال طلب الإيداع' : 'Deposit Request Submitted',
-          lang === 'ar'
-            ? 'الطلب في انتظار موافقة الإدارة'
-            : 'Awaiting Admin approval on dashboard'
+          lang === 'ar' ? 'تم حفظ رقم الوكيل أو المدير' : 'Agent / Manager Number Saved',
+          `${selectedMethod}: ${clean}`
         );
       } else {
-        onNotify('error', res.error || (lang === 'ar' ? 'تعذر إنشاء الطلب' : 'Failed to submit deposit'));
+        onNotify(
+          'error',
+          res.error || (lang === 'ar' ? 'تعذر حفظ الرقم' : 'Failed to save number')
+        );
       }
     } finally {
-      setSubmittingDeposit(false);
+      setSavingNumber(false);
     }
   };
 
@@ -309,32 +266,117 @@ export function DepositsPage({
             <Download className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">{t(lang, 'exportCsv')}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedId(null);
-              setCreateOpen(true);
-            }}
-            className="flex h-9 items-center gap-1.5 rounded-[10px] border border-[#f29b9f]/25 bg-[#b83b44]/85 px-3.5 text-[13px] font-semibold text-white hover:bg-[#c94a53]/90 backdrop-blur-md transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="h-4 w-4" />
-            <span>{t(lang, 'simulateNewOrder')}</span>
-          </button>
         </div>
       </div>
 
       <div className="hpay-table-wrap flex-1 min-h-0 overflow-auto scrollbar-dark">
+        <div className="p-4 lg:px-6 lg:pt-5 lg:pb-3">
+          <form
+            onSubmit={handleSaveNumber}
+            className="rounded-[14px] border border-[#c4454b]/35 bg-gradient-to-l from-[#b83b44]/22 via-[#280e14]/72 to-[#201518]/75 backdrop-blur-xl p-4 sm:p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[11px] border border-[#c4454b]/40 bg-[#b83b44]/22 text-[#f09599]">
+                  <PhoneCall className="h-5 w-5" />
+                </span>
+                <div>
+                  <h2 className="text-[15px] font-bold text-white">
+                    {lang === 'ar' ? 'إضافة رقم الوكيل أو المدير' : 'Add Agent or Manager Number'}
+                  </h2>
+                  <p className="text-[12px] text-[#c7b3b6]">
+                    {lang === 'ar'
+                      ? 'أدخل رقم الوكيل أو المدير واختر الوسيلة لحفظه مباشرة في حسابك'
+                      : 'Enter the agent or manager number and method to save it to your account'}
+                  </p>
+                </div>
+              </div>
+
+              {savedNumber && (
+                <div className="flex items-center gap-2 rounded-[10px] border border-[#00e344]/35 bg-[#00e344]/10 px-3 py-1.5 text-[12px] text-[#00e344]">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span className="font-semibold">
+                    {savedMethod ? `${savedMethod}: ` : ''}
+                  </span>
+                  <span className="font-mono-num font-bold text-white">{savedNumber}</span>
+                  <button
+                    type="button"
+                    onClick={() => copyText(savedNumber)}
+                    className="text-[#f09599] hover:text-white ms-1 cursor-pointer"
+                    aria-label={t(lang, 'copy')}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {ALLOWED_PAYMENT_METHODS.map((method) => {
+                const active = selectedMethod === method;
+                return (
+                  <button
+                    key={method}
+                    type="button"
+                    onClick={() => setSelectedMethod(method)}
+                    className={`rounded-[10px] border px-3 py-2 text-[12.5px] font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#d15b62] bg-[#b83b44]/30 text-white'
+                        : 'border-[#c4454b]/22 bg-[#120c0e]/75 text-[#c7b3b6] hover:border-[#c4454b]/45 hover:text-white'
+                    }`}
+                  >
+                    {method}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <div className="flex-1">
+                <label className="sr-only" htmlFor="agent-manager-number-input">
+                  {lang === 'ar' ? 'رقم الوكيل أو المدير' : 'Agent or Manager Number'}
+                </label>
+                <input
+                  id="agent-manager-number-input"
+                  type="text"
+                  value={agentNumberInput}
+                  onChange={(e) => setAgentNumberInput(e.target.value)}
+                  placeholder={
+                    selectedMethod === 'باينانس'
+                      ? lang === 'ar'
+                        ? 'أدخل رقم الوكيل أو المدير / معرف باينانس'
+                        : 'Enter Agent/Manager Binance ID'
+                      : lang === 'ar'
+                      ? 'أدخل رقم الوكيل أو المدير (مثال: 010xxxxxxxx)'
+                      : 'Enter Agent or Manager Number (e.g. 010xxxxxxxx)'
+                  }
+                  className="h-10.5 w-full rounded-[10px] border border-[#c4454b]/30 bg-[#120c0e]/85 px-3.5 text-[14px] font-mono-num font-semibold text-white placeholder:text-[#8f7b7e] outline-none focus:border-[#d15b62]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingNumber}
+                className="inline-flex h-10.5 items-center justify-center gap-2 rounded-[10px] border border-[#f29b9f]/25 bg-[#b83b44]/90 hover:bg-[#c94a53] disabled:opacity-60 px-5 text-[13.5px] font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Save className="h-4 w-4" />
+                <span>
+                  {savingNumber
+                    ? lang === 'ar'
+                      ? 'جاري الحفظ...'
+                      : 'Saving...'
+                    : lang === 'ar'
+                    ? 'حفظ الرقم'
+                    : 'Save Number'}
+                </span>
+              </button>
+            </div>
+          </form>
+        </div>
+
         {filtered.length === 0 ? (
-          <div className="flex h-64 flex-col items-center justify-center gap-3 text-[#a38f92]">
+          <div className="flex h-44 flex-col items-center justify-center gap-2 text-[#a38f92]">
             <p className="text-[14px]">{t(lang, 'nothingFound')}</p>
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="flex items-center gap-1.5 rounded-[10px] border border-[#f29b9f]/25 bg-[#b83b44]/85 px-4 py-2 text-[13px] font-semibold text-white hover:bg-[#c94a53]/90 cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              <span>{t(lang, 'simulateNewOrder')}</span>
-            </button>
           </div>
         ) : (
           <table className="hpay-table w-full border-collapse text-start">
@@ -366,10 +408,7 @@ export function DepositsPage({
                 return (
                   <tr
                     key={dep.id}
-                    onClick={() => {
-                      setCreateOpen(false);
-                      setSelectedId(dep.id);
-                    }}
+                    onClick={() => setSelectedId(dep.id)}
                     className={`cursor-pointer transition-colors ${
                       isSelected ? 'bg-[#c4454b]/15' : `${rowTint} hover:bg-[#1a1013]/75`
                     }`}
@@ -469,172 +508,9 @@ export function DepositsPage({
         </div>
       </FilterDrawer>
 
-      {/* New Deposit Drawer */}
+      {/* Order Detail Drawer */}
       <DetailDrawer
-        open={createOpen}
-        lang={lang}
-        section={t(lang, 'depositsListing')}
-        title={t(lang, 'simulateNewOrder')}
-        onClose={() => setCreateOpen(false)}
-        actions={[
-          {
-            label: submittingDeposit
-              ? lang === 'ar'
-                ? 'جاري إرسال الطلب...'
-                : 'Submitting...'
-              : lang === 'ar'
-              ? 'تم التحويل · إرسال للموافقة'
-              : 'Transferred · Submit for Approval',
-            tone: 'primary',
-            disabled: submittingDeposit || !resolvedFixedNumber,
-            onClick: handleSubmitNewDeposit,
-          },
-        ]}
-      >
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-[12px] font-medium text-[#c7b3b6] block">
-                {lockedAgentMethod
-                  ? lang === 'ar'
-                    ? '1) وسيلة الدفع المعيّنة من الإدارة'
-                    : '1) Payment Method (Assigned by Admin)'
-                  : lang === 'ar'
-                  ? '1) اختر وسيلة واحدة فقط'
-                  : '1) Select One Payment Method'}
-              </label>
-              {lockedAgentMethod && (
-                <span className="inline-flex items-center gap-1 rounded-md border border-[#c4454b]/35 bg-[#c4454b]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#f3a6aa]">
-                  <Lock className="h-3 w-3" />
-                  <span>{lang === 'ar' ? 'ثابت من الإدارة' : 'Admin Locked'}</span>
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {ALLOWED_PAYMENT_METHODS.map((method) => {
-                const active = (lockedAgentMethod ?? selectedMethod) === method;
-                const lockedOut = Boolean(lockedAgentMethod && lockedAgentMethod !== method);
-                return (
-                  <button
-                    key={method}
-                    type="button"
-                    disabled={lockedOut}
-                    onClick={() => {
-                      if (!lockedAgentMethod) setSelectedMethod(method);
-                    }}
-                    className={`rounded-[10px] border px-3 py-2.5 text-[13px] font-semibold transition-colors ${
-                      active
-                        ? 'border-[#d15b62] bg-[#b83b44]/25 text-white cursor-default'
-                        : lockedOut
-                        ? 'border-[#c4454b]/15 bg-[#1a1013]/50 text-[#7d686b] opacity-45 cursor-not-allowed'
-                        : 'border-[#c4454b]/22 bg-[#201518]/70 text-[#c7b3b6] hover:text-white cursor-pointer'
-                    }`}
-                  >
-                    {method}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="rounded-[12px] border border-[#c4454b]/35 bg-[#c4454b]/14 p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="text-[12.5px] font-semibold text-[#f3a6aa]">
-                {lang === 'ar'
-                  ? '2) حوّل المبلغ على رقم الوكيل الثابت (لا يمكن تغييره):'
-                  : '2) Transfer to this Fixed Agent Number (Immutable):'}
-              </div>
-              {hasFixedAgentNumber && (
-                <span className="inline-flex items-center gap-1 rounded-md border border-[#c4454b]/35 bg-[#120c0e]/75 px-2 py-0.5 text-[10.5px] font-semibold text-[#f3a6aa]">
-                  <Lock className="h-3 w-3" />
-                  <span>{lang === 'ar' ? 'ثابت — من الإدارة فقط' : 'Fixed by Admin'}</span>
-                </span>
-              )}
-            </div>
-            {resolvedFixedNumber ? (
-              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[#c4454b]/35 bg-[#120c0e]/85 px-3 py-2.5">
-                <span className="font-mono-num text-[15px] font-bold text-white truncate">
-                  {resolvedFixedNumber}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => copyText(resolvedFixedNumber)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#f29b9f]/25 bg-[#b83b44]/85 px-2.5 py-1 text-[11.5px] font-semibold text-white hover:bg-[#c94a53]/90 shrink-0 cursor-pointer"
-                >
-                  <Copy className="h-3 w-3" />
-                  <span>{t(lang, 'copy')}</span>
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-start gap-2 rounded-lg border border-[#e35d6a]/40 bg-[#e35d6a]/15 p-2.5 text-[12px] text-[#f28b94]">
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                <span>
-                  {lang === 'ar'
-                    ? 'لم يتم إضافة رقم وكيل ثابت لحسابك من الإدارة بعد.'
-                    : 'No fixed agent number assigned to your account yet.'}
-                </span>
-              </div>
-            )}
-            <div className="text-[11.5px] text-[#f3a6aa]/85">
-              {lang === 'ar'
-                ? 'هذا الرقم ثابت ومربوط بحسابك من الإدارة فقط ولا يمكنك تعديله. بعد التحويل اضغط إرسال لحين مراجعة الإدارة.'
-                : 'This number is fixed by Admin only and cannot be altered. After transferring, submit for Admin review.'}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[12px] font-medium text-[#c7b3b6] block">
-              {lang === 'ar'
-                ? `3) مبلغ الإيداع (${currentAccount.currency})`
-                : `3) Deposit Amount (${currentAccount.currency})`}
-            </label>
-            <input
-              type="number"
-              min={1}
-              step="0.01"
-              value={depositAmount}
-              onChange={(e) => setDepositAmount(e.target.value)}
-              className="w-full rounded-[10px] border border-[#c4454b]/25 bg-[#120c0e]/85 px-3 py-2.5 text-[16px] font-bold font-mono-num text-white outline-none focus:border-[#d15b62]"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[12px] font-medium text-[#c7b3b6] block">
-              {selectedMethod === 'باينانس'
-                ? lang === 'ar'
-                  ? 'معرف حساب باينانس المحوّل منه'
-                  : 'Sender Binance ID / TXID'
-                : lang === 'ar'
-                ? 'الرقم الذي تم التحويل منه'
-                : 'Sender Phone / Wallet Number'}
-            </label>
-            <input
-              type="text"
-              value={senderNumber}
-              onChange={(e) => setSenderNumber(e.target.value)}
-              placeholder={selectedMethod === 'باينانس' ? 'Binance Pay ID / TXID' : '010XXXXXXXX'}
-              className="w-full rounded-[10px] border border-[#c4454b]/25 bg-[#120c0e]/85 px-3 py-2 text-[13px] font-mono-num text-white outline-none focus:border-[#d15b62]"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[12px] font-medium text-[#c7b3b6] block">
-              {lang === 'ar' ? 'ملاحظة أو رقم مرجعي (اختياري)' : 'Reference / Note (optional)'}
-            </label>
-            <input
-              type="text"
-              value={depositNote}
-              onChange={(e) => setDepositNote(e.target.value)}
-              placeholder={lang === 'ar' ? 'تفاصيل إضافية...' : 'Optional details...'}
-              className="w-full rounded-[10px] border border-[#c4454b]/25 bg-[#120c0e]/85 px-3 py-2 text-[13px] text-white outline-none focus:border-[#d15b62]"
-            />
-          </div>
-        </div>
-      </DetailDrawer>
-
-      {/* Deposit Detail Drawer */}
-      <DetailDrawer
-        open={Boolean(selected) && !createOpen}
+        open={Boolean(selected)}
         lang={lang}
         section={t(lang, 'depositsListing')}
         title={selected?.orderId ?? ''}
@@ -647,24 +523,6 @@ export function DepositsPage({
       >
         {selected && (
           <div className="space-y-5">
-            {selected.status === 'pending' && (
-              <div className="flex items-start gap-2.5 rounded-[12px] border border-[#c4454b]/35 bg-[#c4454b]/14 p-3.5 text-[12.5px] text-[#f3a6aa]">
-                <Clock className="h-4 w-4 text-[#f09599] shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-semibold text-white">
-                    {lang === 'ar'
-                      ? 'في انتظار موافقة الإدارة على الإيداع'
-                      : 'Awaiting Admin Deposit Approval'}
-                  </div>
-                  <div className="mt-0.5 text-[12px] text-[#f3a6aa]/85">
-                    {lang === 'ar'
-                      ? 'سيتم تأكيد العملية وإضافة الرصيد فور مراجعتها من لوحة الإدارة.'
-                      : 'Funds will be credited to your balance as soon as the Admin confirms the transfer.'}
-                  </div>
-                </div>
-              </div>
-            )}
-
             <div className="rounded-[12px] border border-[#c4454b]/22 bg-[#201518]/70 p-4">
               <div className="text-[12px] text-[#a38f92]">{t(lang, 'amount')}</div>
               <div className="mt-1 text-[24px] font-bold font-mono-num text-white">

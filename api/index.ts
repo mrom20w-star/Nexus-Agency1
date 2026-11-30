@@ -1798,6 +1798,33 @@ app.post('/api/agent/withdrawals/:id/action', requireAgent, async (req, res) => 
   res.json({ ok: true, slice: buildAgentSlice(db, uid) });
 });
 
+app.post('/api/agent/agent-number', requireAgent, async (req, res) => {
+  const db = await loadDb();
+  const uid = (req as Request & { agentUserId: string }).agentUserId;
+  const idx = db.users.findIndex((u) => u.id === uid);
+  if (idx < 0) {
+    res.status(404).json({ ok: false, error: 'الحساب غير موجود' });
+    return;
+  }
+  const cleanNumber = String(req.body?.number || '').trim();
+  if (!cleanNumber) {
+    res.status(400).json({ ok: false, error: 'أدخل رقم الوكيل أو المدير أولاً' });
+    return;
+  }
+  const requestedMethod = String(req.body?.method || '').trim();
+  const resolvedMethod =
+    requestedMethod && ALLOWED_METHODS.has(requestedMethod)
+      ? requestedMethod
+      : db.users[idx].fixedDepositMethod && ALLOWED_METHODS.has(db.users[idx].fixedDepositMethod!)
+      ? db.users[idx].fixedDepositMethod!
+      : 'فودافون كاش';
+  db.users[idx].fixedDepositNumber = cleanNumber;
+  db.users[idx].fixedDepositMethod = resolvedMethod;
+  syncDbUserRequisite(db, db.users[idx]);
+  await saveDb(db);
+  res.json({ ok: true, slice: buildAgentSlice(db, uid) });
+});
+
 app.post('/api/agent/requisites', requireAgent, (_req, res) => {
   res.status(403).json({
     ok: false,

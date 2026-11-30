@@ -20,6 +20,7 @@ import {
   resolveFirestoreDispute,
   respondFirestoreAdminWithdrawal,
   respondFirestoreMessageWithdrawal,
+  saveFirestoreAgentNumber,
   simulateFirestoreSms,
   subscribeAgentInFirestore,
   updateFirestoreAgentFields,
@@ -209,8 +210,6 @@ export default function App() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
-  const [triggerCreateTopUp, setTriggerCreateTopUp] = useState(false);
-  const [triggerCreateDeposit, setTriggerCreateDeposit] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const visitorIdRef = useRef<string>(getOrCreateVisitorId());
@@ -650,6 +649,12 @@ export default function App() {
             if (!r.ok) return r;
           } else if (url === '/api/agent/messages/simulate' && method === 'POST') {
             await simulateFirestoreSms(uid);
+          } else if (url === '/api/agent/agent-number' && method === 'POST') {
+            const r = await saveFirestoreAgentNumber(uid, {
+              number: String(payload.number || ''),
+              method: payload.method ? String(payload.method) : undefined,
+            });
+            if (!r.ok) return r;
           } else if (url.startsWith('/api/agent/requisites')) {
             return {
               ok: false,
@@ -842,10 +847,7 @@ export default function App() {
             <DepositsPage
               deposits={agentState.deposits}
               currentAccount={currentAccount}
-              config={agentState.config}
               settings={activeSettings}
-              triggerCreate={triggerCreateDeposit}
-              onClearTriggerCreate={() => setTriggerCreateDeposit(false)}
               onAction={async (id, action) => {
                 const res = await agentMutate(
                   `/api/agent/deposits/${encodeURIComponent(id)}/action`,
@@ -854,8 +856,8 @@ export default function App() {
                 );
                 if (!res.ok && res.error) notify('error', res.error);
               }}
-              onCreateDeposit={async (payload) =>
-                agentMutate('/api/agent/deposits', 'POST', payload)
+              onSaveAgentNumber={async (payload) =>
+                agentMutate('/api/agent/agent-number', 'POST', payload)
               }
               onNotify={notify}
             />
@@ -973,11 +975,6 @@ export default function App() {
                   .length
               }
               settings={activeSettings}
-              triggerCreate={triggerCreateTopUp}
-              onClearTriggerCreate={() => setTriggerCreateTopUp(false)}
-              onCreateDeposit={async (payload) =>
-                agentMutate('/api/agent/deposits', 'POST', payload)
-              }
               onToggle2FA={async (enabled) => {
                 await agentMutate('/api/agent/2fa', 'PATCH', { enabled });
               }}
@@ -1009,10 +1006,8 @@ export default function App() {
         lang={activeSettings.lang}
         currentRoute={activeRoute}
         onClose={() => setCommandOpen(false)}
-        onExecute={(route, action) => {
+        onExecute={(route) => {
           navigateAgentRoute(route);
-          if (action === 'create_deposit') setTriggerCreateDeposit(true);
-          if (action === 'create_topup') setTriggerCreateTopUp(true);
         }}
       />
 

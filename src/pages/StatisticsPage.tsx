@@ -132,7 +132,7 @@ export function StatisticsPage({
               {lang === 'ar' ? 'حجم العمليات (جنيه مصري)' : 'Processing Volume (EGP)'}
             </h2>
             <p className="text-[12px] text-[#a38f92]">
-              {lang === 'ar' ? 'مقارنة حجم الإيداعات والسحوبات المنفذة' : 'Completed deposits vs withdrawals comparison'}
+              {lang === 'ar' ? 'مقارنة حجم العمليات والسحوبات المنفذة' : 'Completed orders vs withdrawals comparison'}
             </p>
           </div>
           <div className="flex items-center gap-4 text-[12px]">

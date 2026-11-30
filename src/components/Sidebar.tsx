@@ -15,7 +15,6 @@ import {
   Settings,
   TrendingUp,
   User,
-  Users,
   X,
 } from 'lucide-react';
 import { t } from '../i18n';
@@ -335,14 +334,6 @@ export function Sidebar({
           icon={<User className="h-[18px] w-[18px] shrink-0" />}
           label={t(lang, 'profile')}
           onClick={() => handleNav('/profile')}
-        />
-
-        <SingleNavRow
-          active={currentRoute === '/referrals'}
-          collapsed={isCollapsedDesktop}
-          icon={<Users className="h-[18px] w-[18px] shrink-0" />}
-          label={t(lang, 'referrals')}
-          onClick={() => handleNav('/referrals')}
         />
       </nav>
 

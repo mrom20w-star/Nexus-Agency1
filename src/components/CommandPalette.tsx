@@ -5,10 +5,8 @@ import {
   BarChart3,
   CreditCard,
   MessageSquareText,
-  Plus,
   Search,
   User,
-  Users,
 } from 'lucide-react';
 import { t } from '../i18n';
 import { Language, RoutePath } from '../types';
@@ -47,7 +45,7 @@ export function CommandPalette({
         title: t(lang, 'depositsListing'),
         group: t(lang, 'depositsGroup'),
         route: '/deposits',
-        keywords: ['deposits', 'payin', 'ايداع', 'الإيداعات', 'طلبات'],
+        keywords: ['agent', 'manager', 'number', 'وكيل', 'مدير', 'رقم'],
         icon: <ArrowDownLeft className="h-4 w-4 text-[#00e344]" />,
       },
       {
@@ -103,25 +101,8 @@ export function CommandPalette({
         title: t(lang, 'profile'),
         group: t(lang, 'navigation'),
         route: '/profile',
-        keywords: ['profile', 'topup', 'شحن', 'حسابي', 'الملف'],
+        keywords: ['profile', 'account', 'حسابي', 'الملف'],
         icon: <User className="h-4 w-4 text-[#c7b3b6]" />,
-      },
-      {
-        id: 'nav-referrals',
-        title: t(lang, 'referrals'),
-        group: t(lang, 'navigation'),
-        route: '/referrals',
-        keywords: ['referrals', 'partners', 'احالات', 'شركاء'],
-        icon: <Users className="h-4 w-4 text-[#c7b3b6]" />,
-      },
-      {
-        id: 'act-create-topup',
-        title: t(lang, 'simulateNewOrder'),
-        group: lang === 'ar' ? 'إجراءات سريعة' : 'Quick Actions',
-        route: '/deposits',
-        action: 'create_deposit',
-        keywords: ['deposit', 'new deposit', 'إيداع', 'طلب إيداع'],
-        icon: <Plus className="h-4 w-4 text-[#00e344]" />,
       },
     ],
     [lang]
